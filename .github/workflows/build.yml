@@ -1,1 +1,935 @@
-غغ
+name: Build APK
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, master]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.7
+      - name: Generate project files
+        run: |
+          mkdir -p app
+          cat > app/build.gradle <<'EOF_0'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          android {
+              namespace 'com.abo.callerspeaker'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.abo.callerspeaker"
+                  minSdk 26
+                  targetSdk 34
+                  versionCode 2
+                  versionName "2.0"
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+              kotlinOptions { jvmTarget = '17' }
+          }
+          EOF_0
+          mkdir -p app/src/main
+          cat > app/src/main/AndroidManifest.xml <<'EOF_1'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+              <uses-permission android:name="android.permission.READ_CALL_LOG" />
+              <uses-permission android:name="android.permission.READ_CONTACTS" />
+              <uses-permission android:name="android.permission.RECORD_AUDIO" />
+              <uses-permission android:name="android.permission.CALL_PHONE" />
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
+              <queries>
+                  <intent><action android:name="android.speech.RecognitionService" /></intent>
+                  <intent><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent>
+                  <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent>
+                  <intent><action android:name="android.intent.action.DIAL" /></intent>
+                  <intent><action android:name="android.intent.action.SENDTO" /><data android:scheme="smsto" /></intent>
+              </queries>
+              <application
+                  android:label="المساعد"
+                  android:supportsRtl="true"
+                  android:allowBackup="false"
+                  android:theme="@android:style/Theme.Material.Light">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTop"
+                      android:windowSoftInputMode="adjustResize">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+                  <receiver android:name=".CallReceiver" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.PHONE_STATE" />
+                      </intent-filter>
+                  </receiver>
+                  <service
+                      android:name=".ScreenService"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_SCREENING_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.telecom.CallScreeningService" />
+                      </intent-filter>
+                  </service>
+                  <receiver android:name=".VoiceWidget" android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.appwidget.provider"
+                          android:resource="@xml/widget_info" />
+                  </receiver>
+              </application>
+          </manifest>
+          EOF_1
+          mkdir -p app/src/main/java/com/abo/callerspeaker
+          cat > app/src/main/java/com/abo/callerspeaker/Assistant.kt <<'EOF_2'
+          package com.abo.callerspeaker
+
+          import android.Manifest
+          import android.app.Activity
+          import android.app.SearchManager
+          import android.content.Context
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.net.Uri
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.AlarmClock
+          import android.provider.ContactsContract
+          import android.provider.MediaStore
+          import android.provider.Settings
+          import java.util.Calendar
+
+          object Assistant {
+              const val WAKE_ACTION = "com.abo.callerspeaker.WAKE"
+
+
+              private val digits = mapOf(
+                  "واحد" to 1, "واحده" to 1, "اتنين" to 2, "اثنين" to 2, "تلاته" to 3, "ثلاثه" to 3,
+                  "اربعه" to 4, "خمسه" to 5, "سته" to 6, "سبعه" to 7, "تمانيه" to 8, "ثمانيه" to 8,
+                  "تسعه" to 9, "عشره" to 10, "عشرين" to 20, "تلاتين" to 30, "ثلاثين" to 30,
+                  "اربعين" to 40, "خمسين" to 50, "نص" to 30, "نصف" to 30, "ربع" to 15
+              )
+
+              private val apps = linkedMapOf(
+                  "واتساب" to "com.whatsapp", "واتس اب" to "com.whatsapp", "واتس" to "com.whatsapp",
+                  "فيس بوك" to "com.facebook.katana", "فيسبوك" to "com.facebook.katana",
+                  "انستجرام" to "com.instagram.android", "انستقرام" to "com.instagram.android",
+                  "تليجرام" to "org.telegram.messenger", "تيلجرام" to "org.telegram.messenger",
+                  "تيك توك" to "com.zhiliaoapp.musically", "يوتيوب" to "com.google.android.youtube",
+                  "خرايط" to "com.google.android.apps.maps", "ماسنجر" to "com.facebook.orca",
+                  "كروم" to "com.android.chrome", "بلاي ستور" to "com.android.vending",
+                  "جوجل بلاي" to "com.android.vending", "الاعدادات" to "com.android.settings",
+                  "اعدادات" to "com.android.settings", "ضبط" to "com.android.settings",
+                  "الهاتف" to "category:dial", "التليفون" to "category:dial", "التلفون" to "category:dial",
+                  "الكاميرا" to "category:camera", "كاميرا" to "category:camera",
+                  "الرسايل" to "category:sms", "الرسائل" to "category:sms",
+                  "المعرض" to "category:gallery", "الصور" to "category:gallery",
+                  "الاله الحاسبه" to "category:calc", "الحاسبه" to "category:calc",
+                  "التقويم" to "category:calendar", "الايميل" to "category:email",
+                  "جيميل" to "category:email", "المتصفح" to "category:browser",
+                  "الموسيقي" to "category:music", "الموسيقى" to "category:music"
+              )
+
+              fun normalize(s: String): String {
+                  val b = StringBuilder()
+                  for (ch in s.trim().lowercase()) {
+                      when (ch) {
+                          'أ', 'إ', 'آ', 'ٱ', 'ا' -> b.append('ا')
+                          'ة' -> b.append('ه')
+                          'ى', 'ئ' -> b.append('ي')
+                          'ؤ' -> b.append('و')
+                          else -> if (ch.code in 0x064B..0x0652 || ch.code == 0x0640) Unit else b.append(ch)
+                      }
+                  }
+                  return b.toString().replace(Regex("\\s+"), " ").trim()
+              }
+
+              private fun clean(raw: String): String {
+                  var t = normalize(raw)
+                  for (w in listOf("يا مساعد", "يا بوت", "مساعد", "من فضلك", "لو سمحت", "ممكن")) {
+                      if (t.startsWith(w)) t = t.removePrefix(w).trim()
+                  }
+                  return t
+              }
+
+              private fun after(t: String, keys: List<String>): String? {
+                  for (k in keys) {
+                      val i = t.indexOf(k)
+                      if (i >= 0) return t.substring(i + k.length).trim()
+                  }
+                  return null
+              }
+
+              private fun numberIn(t: String): Int? {
+                  Regex("\\d+").find(t)?.let { return it.value.toIntOrNull() }
+                  for ((w, v) in digits) if (t.contains(w)) return v
+                  return null
+              }
+
+              fun timeText(): String {
+                  val c = Calendar.getInstance()
+                  val h24 = c.get(Calendar.HOUR_OF_DAY)
+                  val m = c.get(Calendar.MINUTE)
+                  val h = if (h24 % 12 == 0) 12 else h24 % 12
+                  val part = when {
+                      h24 < 12 -> "الصبح"
+                      h24 < 17 -> "بعد الظهر"
+                      else -> "بالليل"
+                  }
+                  val mm = when {
+                      m == 0 -> ""
+                      m == 1 -> " ودقيقه"
+                      m == 2 -> " ودقيقتين"
+                      else -> " و$m دقيقه"
+                  }
+                  return "الساعه دلوقتي $h$mm $part"
+              }
+
+              fun dateText(): String {
+                  val c = Calendar.getInstance()
+                  val days = arrayOf("الحد", "الاتنين", "التلات", "الاربع", "الخميس", "الجمعه", "السبت")
+                  val months = arrayOf("يناير", "فبراير", "مارس", "ابريل", "مايو", "يونيو",
+                      "يوليو", "اغسطس", "سبتمبر", "اكتوبر", "نوفمبر", "ديسمبر")
+                  return "النهارده ${days[c.get(Calendar.DAY_OF_WEEK) - 1]} ${c.get(Calendar.DAY_OF_MONTH)} " +
+                      "${months[c.get(Calendar.MONTH)]} ${c.get(Calendar.YEAR)}"
+              }
+
+              private fun findContact(ctx: Context, name: String): Pair<String, String>? {
+                  val proj = arrayOf(
+                      ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                      ContactsContract.CommonDataKinds.Phone.NUMBER)
+                  var best: Pair<String, String>? = null
+                  try {
+                      ctx.contentResolver.query(
+                          ContactsContract.CommonDataKinds.Phone.CONTENT_URI, proj,
+                          "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} LIKE ?",
+                          arrayOf("%$name%"), null
+                      )?.use { c ->
+                          while (c.moveToNext()) {
+                              val dn = c.getString(0) ?: continue
+                              val num = c.getString(1) ?: continue
+                              if (num.isBlank()) continue
+                              if (normalize(dn) == name) return Pair(dn, num)
+                              if (best == null) best = Pair(dn, num)
+                          }
+                      }
+                  } catch (e: Exception) {}
+                  return best
+              }
+
+              private fun launch(ctx: Context, i: Intent): Boolean {
+                  return try { ctx.startActivity(i); true } catch (e: Exception) { false }
+              }
+
+              private fun categoryIntent(cat: String): Intent? = when (cat) {
+                  "dial" -> Intent(Intent.ACTION_DIAL)
+                  "camera" -> Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)
+                  "sms" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MESSAGING)
+                  "gallery" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_GALLERY)
+                  "calc" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALCULATOR)
+                  "calendar" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_CALENDAR)
+                  "email" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_EMAIL)
+                  "browser" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_BROWSER)
+                  "music" -> Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_MUSIC)
+                  else -> null
+              }
+
+              private fun openApp(ctx: Context, what: String): String {
+                  val target = apps[what]
+                  if (target != null) {
+                      if (target.startsWith("category:")) {
+                          val i = categoryIntent(target.removePrefix("category:"))
+                          if (i != null && launch(ctx, i)) return "فتحت $what"
+                      } else {
+                          val i = ctx.packageManager.getLaunchIntentForPackage(target)
+                          if (i != null && launch(ctx, i)) return "فتحت $what"
+                      }
+                  }
+                  val pm = ctx.packageManager
+                  val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                  val found = pm.queryIntentActivities(main, 0)
+                  for (ri in found) {
+                      val label = normalize(ri.loadLabel(pm).toString())
+                      if (label == what || label.contains(what) || what.contains(label)) {
+                          val i = pm.getLaunchIntentForPackage(ri.activityInfo.packageName)
+                          if (i != null && launch(ctx, i)) return "فتحت ${ri.loadLabel(pm)}"
+                      }
+                  }
+                  return "مش لاقي تطبيق اسمه $what على الموبايل"
+              }
+
+              private fun durationSeconds(t: String): Int? {
+                  val m = Regex("(\\d+)\\s*(دقيق|ساع)").find(t)
+                  if (m != null) {
+                      val n = m.groupValues[1].toIntOrNull() ?: return null
+                      return if (m.groupValues[2] == "ساع") n * 3600 else n * 60
+                  }
+                  val n = numberIn(t) ?: return null
+                  return when {
+                      t.contains("ساع") -> n * 3600
+                      t.contains("دقيق") -> n * 60
+                      else -> null
+                  }
+              }
+
+              private fun spokenDuration(sec: Int): String = when {
+                  sec % 3600 == 0 -> "${sec / 3600} ساعه"
+                  sec < 120 -> "$sec ثانيه"
+                  sec % 60 == 0 -> "${sec / 60} دقيقه"
+                  else -> "${sec / 60} دقيقه"
+              }
+
+              private fun setTimer(ctx: Context, sec: Int): String {
+                  val i = Intent(AlarmClock.ACTION_SET_TIMER)
+                      .putExtra(AlarmClock.EXTRA_LENGTH, sec)
+                      .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                      .putExtra(AlarmClock.EXTRA_MESSAGE, "من المساعد")
+                  return if (launch(ctx, i)) "ظبطت مؤقت ${spokenDuration(sec)}" else "مفيش تطبيق ساعه على الموبايل"
+              }
+
+              private fun setAlarm(ctx: Context, t: String): String {
+                  val m = Regex("(\\d{1,2})(?::(\\d{2}))?").find(t)
+                      ?: return "قولي الساعه كام، مثلا: منبه الساعه 7"
+                  val h = m.groupValues[1].toIntOrNull()
+                      ?: return "قولي الساعه كام، مثلا: منبه الساعه 7"
+                  var hour = h
+                  val min = m.groupValues.getOrNull(2)?.toIntOrNull()
+                      ?: if (t.contains("ونص")) 30 else if (t.contains("والربع")) 15 else 0
+                  val pm = t.contains("بالليل") || t.contains("بعد الظهر") || t.contains("مساء") || t.contains("العصر")
+                  val am = t.contains("الصبح") || t.contains("الفجر")
+                  if (pm && hour in 1..11) hour += 12
+                  if (am && hour == 12) hour = 0
+                  val i = Intent(AlarmClock.ACTION_SET_ALARM)
+                      .putExtra(AlarmClock.EXTRA_HOUR, hour)
+                      .putExtra(AlarmClock.EXTRA_MINUTES, min)
+                      .putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                      .putExtra(AlarmClock.EXTRA_VIBRATE, true)
+                      .putExtra(AlarmClock.EXTRA_MESSAGE, "منبه من المساعد")
+                  return if (launch(ctx, i)) "ظبطت منبه على $h و$min دقيقه" else "مفيش تطبيق منبه على الموبايل"
+              }
+
+              private fun call(ctx: Activity, name: String): String {
+                  val c = findContact(ctx, name)
+                  if (c == null) return "مش لاقي $name في جهات الاتصال"
+                  val num = c.second
+                  val canCall = ctx.checkSelfPermission(Manifest.permission.CALL_PHONE) ==
+                      PackageManager.PERMISSION_GRANTED
+                  val i = Intent(if (canCall) Intent.ACTION_CALL else Intent.ACTION_DIAL)
+                  i.data = Uri.fromParts("tel", num, null)
+                  i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                  Handler(Looper.getMainLooper()).postDelayed({
+                      try { ctx.startActivity(i) } catch (e: Exception) {}
+                  }, 1500)
+                  return "بكلم ${c.first}"
+              }
+
+              private fun whatsappNumber(num: String): String {
+                  var d = num.filter { it.isDigit() }
+                  d = when {
+                      d.startsWith("00") -> d.substring(2)
+                      d.startsWith("0") -> "20" + d.substring(1)
+                      else -> d
+                  }
+                  return d
+              }
+
+              private fun sendWhatsapp(ctx: Context, name: String, body: String): String {
+                  val c = findContact(ctx, name)
+                  if (c == null) return "مش لاقي $name في جهات الاتصال"
+                  val d = whatsappNumber(c.second)
+                  var url = "https://wa.me/$d"
+                  if (body.isNotBlank()) url += "?text=" + Uri.encode(body)
+                  return if (launch(ctx, Intent(Intent.ACTION_VIEW, Uri.parse(url)))) "فتحت واتساب ل${c.first}"
+                  else "مش عارف افتح واتساب"
+              }
+
+              private fun sendSms(ctx: Context, name: String, body: String): String {
+                  val c = findContact(ctx, name)
+                  if (c == null) return "مش لاقي $name في جهات الاتصال"
+                  val i = Intent(Intent.ACTION_SENDTO).setData(Uri.fromParts("smsto", c.second, null))
+                  if (body.isNotBlank()) i.putExtra("sms_body", body)
+                  return if (launch(ctx, i)) "جهزت رساله ل${c.first}" else "مش عارف افتح الرسايل"
+              }
+
+              private fun webSearch(ctx: Context, q: String): String {
+                  val i = Intent(Intent.ACTION_WEB_SEARCH).putExtra(SearchManager.QUERY, q)
+                  if (launch(ctx, i)) return "بدور على $q"
+                  return if (launch(ctx, Intent(Intent.ACTION_VIEW,
+                          Uri.parse("https://www.google.com/search?q=" + Uri.encode(q))))) "بدور على $q"
+                  else "مش عارف افتح البحث"
+              }
+
+              fun handle(ctx: Activity, raw: String): String {
+                  val t = clean(raw)
+                  if (t.isBlank()) return "ما سمعتش حاجه، جرب تاني"
+
+                  if (t.startsWith("شكرا") || t.contains("متشكر")) return "العفو يا ابو"
+
+                  // اتصال
+                  val callName = after(t, listOf("اتصل ب", "اتصل علي", "اتصل على", "تتصل ب", "اتصل", "كلم", "رن علي", "اعمل مكالمه ل"))
+                  if (callName != null && callName.isNotBlank()) return call(ctx, callName.trim())
+                  if (t == "اتصل" || t == "كلم") return "تقول لمين؟"
+
+                  // واتساب
+                  if (t.contains("واتس")) {
+                      val rest = after(t, listOf("واتساب", "واتس اب", "واتس")) ?: ""
+                      val toName = after(rest, listOf("ل", "الي", "الى")) ?: ""
+                      val body = after(rest, listOf("يقول", "اكتب", "وقول", "رساله")) ?: ""
+                      val nm = toName.trim()
+                      if (nm.isNotBlank()) return sendWhatsapp(ctx, nm, body.trim())
+                      return openApp(ctx, "واتساب")
+                  }
+
+                  // رسالة SMS
+                  if (t.startsWith("رساله") || t.contains("ابعت رساله") || t.contains("ابعت مسج")) {
+                      val rest = after(t, listOf("رساله", "مسج")) ?: ""
+                      val nm = (after(rest, listOf("ل", "الي", "الى")) ?: "").trim()
+                      val body = (after(rest, listOf("يقول", "اكتب", "وقول")) ?: "").trim()
+                      if (nm.isNotBlank()) return sendSms(ctx, nm, body)
+                      return openApp(ctx, "الرسايل")
+                  }
+
+                  // فتح تطبيق
+                  val openWhat = after(t, listOf("افتحلي", "شغلي", "افتح", "شغل", "ادخل", "يلا بينا على"))
+                  if (openWhat != null && openWhat.isNotBlank()) return openApp(ctx, openWhat.trim())
+
+                  // مؤقت
+                  if (t.contains("مؤقت") || t.contains("تايمر") || t.contains("عد تنازلي") ||
+                      t.contains("نبهني") || t.contains("فكرني")) {
+                      val sec = durationSeconds(t)
+                      if (sec != null && sec > 0) return setTimer(ctx, sec)
+                  }
+
+                  // منبه
+                  if (t.contains("منبه") || t.contains("صحيني") || t.contains("نبهني الساعه")) return setAlarm(ctx, t)
+
+                  // وقت وتاريخ
+                  if (t.contains("الساعه كام") || t.contains("الوقت") || t == "الساعه" || t.contains("كام الساعه"))
+                      return timeText()
+                  if (t.contains("التاريخ") || t.contains("النهارده كام") || t.contains("تاريخ النهارده"))
+                      return dateText()
+
+                  // بحث
+                  val q = after(t, listOf("ابحث عن", "ابحث", "دور علي", "دور على", "بحث عن", "قولي عن"))
+                  if (q != null && q.isNotBlank()) return webSearch(ctx, q.trim())
+
+                  // واي فاي / بلوتوث
+                  if (t.contains("واي فاي") || t.contains("وايفاي") || t.contains("wifi")) {
+                      return if (launch(ctx, Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY))) "فتحت اعدادات الشبكه"
+                      else "افتح الاعدادات واختار الواي فاي"
+                  }
+
+                  return "مش فاهم قصدك. جرب: اتصل باحمد، افتح واتساب، نبهني بعد نص ساعه، الساعه كام"
+              }
+          }
+          EOF_2
+          mkdir -p app/src/main/java/com/abo/callerspeaker
+          cat > app/src/main/java/com/abo/callerspeaker/CallReceiver.kt <<'EOF_3'
+          package com.abo.callerspeaker
+
+          import android.content.BroadcastReceiver
+          import android.content.Context
+          import android.content.Intent
+          import android.telephony.TelephonyManager
+
+          class CallReceiver : BroadcastReceiver() {
+              companion object {
+                  var lastNumber: String? = null
+                  var lastTime = 0L
+              }
+
+              @Suppress("DEPRECATION")
+              override fun onReceive(context: Context, intent: Intent) {
+                  if (intent.action != TelephonyManager.ACTION_PHONE_STATE_CHANGED) return
+                  if (intent.getStringExtra(TelephonyManager.EXTRA_STATE) != TelephonyManager.EXTRA_STATE_RINGING) return
+                  if (!Prefs.announce(context)) return
+                  val number = intent.getStringExtra(TelephonyManager.EXTRA_INCOMING_NUMBER)
+                  if (number.isNullOrBlank()) return
+                  val now = System.currentTimeMillis()
+                  if (number == lastNumber && now - lastTime < 15000) return
+                  lastNumber = number
+                  lastTime = now
+                  val name = Speaker.lookupName(context, number)
+                  val text = if (name != null) "$name بيتصل" else "رقم غير معروف بيتصل"
+                  val pending = goAsync()
+                  Speaker.speak(context, text)
+                  Speaker.speak(context, text) { pending.finish() }
+              }
+          }
+          EOF_3
+          mkdir -p app/src/main/java/com/abo/callerspeaker
+          cat > app/src/main/java/com/abo/callerspeaker/MainActivity.kt <<'EOF_4'
+          package com.abo.callerspeaker
+
+          import android.Manifest
+          import android.app.Activity
+          import android.content.Intent
+          import android.content.pm.PackageManager
+          import android.os.Bundle
+          import android.speech.RecognitionListener
+          import android.speech.RecognizerIntent
+          import android.speech.SpeechRecognizer
+          import android.view.Gravity
+          import android.view.View
+          import android.widget.Button
+          import android.widget.CheckBox
+          import android.widget.LinearLayout
+          import android.widget.ScrollView
+          import android.widget.TextView
+
+          class MainActivity : Activity() {
+
+              private val perms = arrayOf(
+                  Manifest.permission.READ_PHONE_STATE,
+                  Manifest.permission.READ_CALL_LOG,
+                  Manifest.permission.READ_CONTACTS,
+                  Manifest.permission.RECORD_AUDIO,
+                  Manifest.permission.CALL_PHONE)
+
+              private lateinit var status: TextView
+              private lateinit var heard: TextView
+              private var recognizer: SpeechRecognizer? = null
+              private var listening = false
+              private var pendingListen = false
+
+              override fun onCreate(b: Bundle?) {
+                  super.onCreate(b)
+                  val l = LinearLayout(this)
+                  l.orientation = LinearLayout.VERTICAL
+                  l.gravity = Gravity.CENTER_HORIZONTAL
+                  l.setPadding(48, 72, 48, 72)
+
+                  val title = TextView(this).apply {
+                      text = "المساعد الصوتي"
+                      textSize = 26f
+                      gravity = Gravity.CENTER
+                  }
+                  status = TextView(this).apply {
+                      textSize = 16f
+                      gravity = Gravity.CENTER
+                      setPadding(0, 24, 0, 24)
+                  }
+                  val mic = Button(this).apply {
+                      text = "🎤 اتكلم"
+                      textSize = 22f
+                      setOnClickListener { start() }
+                  }
+                  val grant = Button(this).apply {
+                      text = "إعطاء الصلاحيات"
+                      setOnClickListener { requestPermissions(perms, 1) }
+                  }
+                  val test = Button(this).apply {
+                      text = "تجربة الصوت"
+                      setOnClickListener { Speaker.speak(this@MainActivity, "أهلا يا أبو، أنا المساعد بتاعك") }
+                  }
+                  val screen = Button(this).apply {
+                      text = "تفعيل نطق المتصل (مهم)"
+                      setOnClickListener { askScreeningRole() }
+                  }
+                  val announce = CheckBox(this).apply {
+                      text = "نطق اسم المتصل"
+                      isChecked = Prefs.announce(this@MainActivity)
+                      setOnCheckedChangeListener { _, v -> Prefs.setAnnounce(this@MainActivity, v) }
+                  }
+                  val battery = Button(this).apply {
+                      text = "إعدادات البطارية"
+                      setOnClickListener {
+                          try {
+                              startActivity(Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                  android.net.Uri.fromParts("package", packageName, null)))
+                          } catch (e: Exception) {}
+                      }
+                  }
+                  val hint = TextView(this).apply {
+                      text = "جرب تقول: اتصل بأحمد · افتح واتساب · نبهني بعد نص ساعه · الساعه كام · ابحث عن الطقس"
+                      textSize = 14f
+                      gravity = Gravity.CENTER
+                      setPadding(0, 32, 0, 0)
+                  }
+                  heard = TextView(this).apply {
+                      textSize = 16f
+                      gravity = Gravity.CENTER
+                      setPadding(0, 24, 0, 0)
+                  }
+
+                  l.addView(title)
+                  l.addView(status)
+                  l.addView(mic, LinearLayout.LayoutParams(
+                      LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                  l.addView(grant)
+                  l.addView(test)
+                  l.addView(screen)
+                  l.addView(announce)
+                  l.addView(battery)
+                  l.addView(hint)
+                  l.addView(heard)
+
+                  val scroll = ScrollView(this)
+                  scroll.addView(l)
+                  setContentView(scroll)
+
+                  if (intent != null && intent.action == Assistant.WAKE_ACTION) pendingListen = true
+              }
+
+              override fun onNewIntent(intent: Intent?) {
+                  super.onNewIntent(intent)
+                  if (intent?.action == Assistant.WAKE_ACTION) start()
+              }
+
+              override fun onResume() {
+                  super.onResume()
+                  refresh()
+                  if (pendingListen) {
+                      pendingListen = false
+                      if (allGranted()) start() else requestPermissions(perms, 1)
+                  }
+              }
+
+              override fun onDestroy() {
+                  super.onDestroy()
+                  recognizer?.destroy()
+                  recognizer = null
+              }
+
+              override fun onRequestPermissionsResult(c: Int, p: Array<out String>, r: IntArray) {
+                  refresh()
+                  if (allGranted() && pendingListen) {
+                      pendingListen = false
+                      start()
+                  }
+              }
+
+              private fun askScreeningRole() {
+                  try {
+                      if (android.os.Build.VERSION.SDK_INT >= 29) {
+                          val rm = getSystemService(android.app.role.RoleManager::class.java)
+                          if (rm.isRoleHeld(android.app.role.RoleManager.ROLE_CALL_SCREENING)) {
+                              heard.text = "نطق المتصل مفعل بالفعل"
+                          } else {
+                              startActivityForResult(
+                                  rm.createRequestRoleIntent(android.app.role.RoleManager.ROLE_CALL_SCREENING), 5)
+                          }
+                      } else {
+                          heard.text = "موبايلك قديم، الاستقبال العادي كفاية"
+                      }
+                  } catch (e: Exception) { heard.text = "مقدرتش افتح الطلب: " + e.message }
+              }
+
+              private fun allGranted(): Boolean =
+                  perms.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }
+
+              private fun refresh() {
+                  status.text = if (allGranted()) "الصلاحيات تمام، المساعد جاهز."
+                  else "لسه محتاج صلاحيات: الهاتف، جهات الاتصال، المايك."
+              }
+
+              private fun start() {
+                  Speaker.stop()
+                  if (!allGranted()) {
+                      pendingListen = true
+                      requestPermissions(perms, 1)
+                      return
+                  }
+                  if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+                      heard.text = "مفيش خدمة تحويل الكلام لنص على الموبايل. نزّل Google من البلاي ستور."
+                      Speaker.speak(this, "مفيش خدمة تحويل الكلام لنص على الموبايل")
+                      return
+                  }
+                  if (listening) return
+                  listening = true
+                  heard.text = "بسمعك..."
+                  recognizer?.destroy()
+                  recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+                  recognizer?.setRecognitionListener(object : RecognitionListener {
+                      override fun onReadyForSpeech(params: Bundle?) { heard.text = "اتكلم دلوقتي" }
+                      override fun onBeginningOfSpeech() {}
+                      override fun onRmsChanged(rmsdB: Float) {}
+                      override fun onBufferReceived(buffer: ByteArray?) {}
+                      override fun onEndOfSpeech() { heard.text = "بفهم..." }
+                      override fun onEvent(eventType: Int, params: Bundle?) {}
+
+                      override fun onPartialResults(partialResults: Bundle?) {}
+
+                      override fun onError(error: Int) {
+                          listening = false
+                          val msg = when (error) {
+                              SpeechRecognizer.ERROR_NO_MATCH,
+                              SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> "مسمعتش كلام، جرب تاني"
+                              SpeechRecognizer.ERROR_AUDIO -> "في مشكله في المايك"
+                              SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "محتاج صلاحية المايك"
+                              SpeechRecognizer.ERROR_NETWORK, SpeechRecognizer.ERROR_NETWORK_TIMEOUT ->
+                                  "محتاج نت للتعرف على الكلام، أو نزّل العربي في Google"
+                              else -> "حصلت مشكله في السماع، جرب تاني"
+                          }
+                          heard.text = msg
+                      }
+
+                      override fun onResults(results: Bundle?) {
+                          listening = false
+                          val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                          val said = list?.firstOrNull()
+                          if (said.isNullOrBlank()) {
+                              heard.text = "مسمعتش حاجه واضحه"
+                              return
+                          }
+                          heard.text = "سمعت: $said"
+                          val reply = Assistant.handle(this@MainActivity, said)
+                          heard.text = "سمعت: $said\n\n$reply"
+                          Speaker.speak(this@MainActivity, reply)
+                      }
+                  })
+                  val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG")
+                  i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, "ar-EG")
+                  i.putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+                  i.putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+                  recognizer?.startListening(i)
+              }
+          }
+          EOF_4
+          mkdir -p app/src/main/java/com/abo/callerspeaker
+          cat > app/src/main/java/com/abo/callerspeaker/Prefs.kt <<'EOF_5'
+          package com.abo.callerspeaker
+
+          import android.content.Context
+
+          object Prefs {
+              private const val FILE = "settings"
+              private const val KEY_ANNOUNCE = "announce_caller"
+
+              fun announce(ctx: Context): Boolean =
+                  ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).getBoolean(KEY_ANNOUNCE, true)
+
+              fun setAnnounce(ctx: Context, value: Boolean) {
+                  ctx.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit().putBoolean(KEY_ANNOUNCE, value).apply()
+              }
+          }
+          EOF_5
+          mkdir -p app/src/main/java/com/abo/callerspeaker
+          cat > app/src/main/java/com/abo/callerspeaker/ScreenService.kt <<'EOF_6'
+          package com.abo.callerspeaker
+
+          import android.os.Build
+          import android.telecom.Call
+          import android.telecom.CallScreeningService
+
+          class ScreenService : CallScreeningService() {
+              override fun onScreenCall(details: Call.Details) {
+                  try {
+                      val incoming = Build.VERSION.SDK_INT < 29 ||
+                          details.callDirection == Call.Details.DIRECTION_INCOMING
+                      if (incoming && Prefs.announce(this)) {
+                          val number = details.handle?.schemeSpecificPart
+                          val now = System.currentTimeMillis()
+                          val dup = number != null && number == CallReceiver.lastNumber &&
+                              now - CallReceiver.lastTime < 15000
+                          if (!dup) {
+                              CallReceiver.lastNumber = number
+                              CallReceiver.lastTime = now
+                              val name = if (number.isNullOrBlank()) null else Speaker.lookupName(this, number)
+                              val text = if (name != null) "$name بيتصل" else "رقم غير معروف بيتصل"
+                              Speaker.speak(this, text)
+                              Speaker.speak(this, text)
+                          }
+                      }
+                  } catch (e: Exception) {}
+                  respondToCall(details, CallResponse.Builder().build())
+              }
+          }
+          EOF_6
+          mkdir -p app/src/main/java/com/abo/callerspeaker
+          cat > app/src/main/java/com/abo/callerspeaker/Speaker.kt <<'EOF_7'
+          package com.abo.callerspeaker
+
+          import android.content.Context
+          import android.media.AudioAttributes
+          import android.net.Uri
+          import android.os.Handler
+          import android.os.Looper
+          import android.provider.ContactsContract
+          import android.speech.tts.TextToSpeech
+          import android.speech.tts.UtteranceProgressListener
+          import java.util.Locale
+
+          object Speaker {
+              private var engine: TextToSpeech? = null
+              private var ready = false
+              private var counter = 0
+              private val waiting = ArrayList<Pair<String, (() -> Unit)?>>()
+              private val callbacks = HashMap<String, () -> Unit>()
+
+              fun lookupName(ctx: Context, number: String): String? {
+                  return try {
+                      val uri = Uri.withAppendedPath(
+                          ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))
+                      ctx.contentResolver.query(
+                          uri, arrayOf(ContactsContract.PhoneLookup.DISPLAY_NAME), null, null, null
+                      )?.use { if (it.moveToFirst()) it.getString(0) else null }
+                  } catch (e: Exception) { null }
+              }
+
+              fun speak(ctx: Context, text: String, onDone: (() -> Unit)? = null) {
+                  val t = engine
+                  if (t != null && ready) { utter(t, text, onDone); return }
+                  waiting.add(Pair(text, onDone))
+                  if (engine == null) init(ctx.applicationContext)
+              }
+
+              fun stop() {
+                  try { engine?.stop() } catch (e: Exception) {}
+              }
+
+              private fun init(ctx: Context) {
+                  var ref: TextToSpeech? = null
+                  ref = TextToSpeech(ctx) { status ->
+                      val e = ref
+                      if (status != TextToSpeech.SUCCESS || e == null) {
+                          engine = null
+                          ready = false
+                          val lost = ArrayList(waiting)
+                          waiting.clear()
+                          lost.forEach { it.second?.invoke() }
+                          return@TextToSpeech
+                      }
+                      try {
+                          val ar = Locale("ar")
+                          if (e.isLanguageAvailable(ar) >= TextToSpeech.LANG_AVAILABLE) e.language = ar
+                          e.setSpeechRate(0.95f)
+                          e.setAudioAttributes(AudioAttributes.Builder()
+                              .setUsage(AudioAttributes.USAGE_ASSISTANCE_ACCESSIBILITY)
+                              .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+                          e.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                              override fun onStart(utteranceId: String?) {}
+                              override fun onDone(utteranceId: String?) { fire(utteranceId) }
+                              @Deprecated("Deprecated in Java")
+                              override fun onError(utteranceId: String?) { fire(utteranceId) }
+                          })
+                      } catch (ex: Exception) {}
+                      engine = e
+                      ready = true
+                      val queued = ArrayList(waiting)
+                      waiting.clear()
+                      queued.forEach { utter(e, it.first, it.second) }
+                  }
+              }
+
+              private fun fire(id: String?) {
+                  if (id == null) return
+                  val cb = callbacks.remove(id) ?: return
+                  Handler(Looper.getMainLooper()).post { cb() }
+              }
+
+              private fun utter(t: TextToSpeech, text: String, onDone: (() -> Unit)?) {
+                  counter++
+                  val id = "u$counter"
+                  if (onDone != null) callbacks[id] = onDone
+                  t.speak(text, TextToSpeech.QUEUE_ADD, null, id)
+              }
+          }
+          EOF_7
+          mkdir -p app/src/main/java/com/abo/callerspeaker
+          cat > app/src/main/java/com/abo/callerspeaker/VoiceWidget.kt <<'EOF_8'
+          package com.abo.callerspeaker
+
+          import android.app.PendingIntent
+          import android.appwidget.AppWidgetManager
+          import android.appwidget.AppWidgetProvider
+          import android.content.Context
+          import android.content.Intent
+          import android.widget.RemoteViews
+
+          class VoiceWidget : AppWidgetProvider() {
+              override fun onUpdate(context: Context, mgr: AppWidgetManager, ids: IntArray) {
+                  for (id in ids) {
+                      val views = RemoteViews(context.packageName, R.layout.widget)
+                      val i = Intent(context, MainActivity::class.java)
+                          .setAction(Assistant.WAKE_ACTION)
+                          .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                      val pi = PendingIntent.getActivity(context, 7, i,
+                          PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                      views.setOnClickPendingIntent(R.id.widgetBtn, pi)
+                      mgr.updateAppWidget(id, views)
+                  }
+              }
+          }
+          EOF_8
+          mkdir -p app/src/main/res/layout
+          cat > app/src/main/res/layout/widget.xml <<'EOF_9'
+          <?xml version="1.0" encoding="utf-8"?>
+          <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:orientation="vertical"
+              android:gravity="center"
+              android:background="#CC1E1E2E"
+              android:padding="6dp">
+              <TextView
+                  android:id="@+id/widgetTxt"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:text="المساعد"
+                  android:textColor="#FFFFFF"
+                  android:textSize="13sp" />
+              <Button
+                  android:id="@+id/widgetBtn"
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:text="🎤 اتكلم" />
+          </LinearLayout>
+          EOF_9
+          mkdir -p app/src/main/res/xml
+          cat > app/src/main/res/xml/widget_info.xml <<'EOF_10'
+          <?xml version="1.0" encoding="utf-8"?>
+          <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
+              android:minWidth="110dp"
+              android:minHeight="40dp"
+              android:updatePeriodMillis="0"
+              android:initialLayout="@layout/widget"
+              android:resizeMode="horizontal|vertical"
+              android:widgetCategory="home_screen" />
+          EOF_10
+          cat > build.gradle <<'EOF_11'
+          plugins {
+              id 'com.android.application' version '8.3.2' apply false
+              id 'org.jetbrains.kotlin.android' version '1.9.23' apply false
+          }
+          EOF_11
+          cat > gradle.properties <<'EOF_12'
+          org.gradle.jvmargs=-Xmx2g
+          android.useAndroidX=false
+          EOF_12
+          cat > settings.gradle <<'EOF_13'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "CallerSpeaker"
+          include ":app"
+          EOF_13
+      - name: Build
+        run: gradle assembleDebug --no-daemon
+      - name: Rename APK
+        run: cp app/build/outputs/apk/debug/app-debug.apk CallerSpeaker.apk
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: CallerSpeaker build ${{ github.run_number }}
+          files: CallerSpeaker.apk
