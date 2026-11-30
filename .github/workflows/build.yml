@@ -47,6 +47,7 @@ jobs:
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.READ_PHONE_STATE" />
+              <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
               <uses-permission android:name="android.permission.READ_CALL_LOG" />
               <uses-permission android:name="android.permission.READ_CONTACTS" />
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
@@ -521,7 +522,11 @@ jobs:
           import android.content.BroadcastReceiver
           import android.content.Context
           import android.content.Intent
+          import android.media.AudioManager
+          import android.os.Handler
+          import android.os.Looper
           import android.telephony.TelephonyManager
+          import java.util.concurrent.atomic.AtomicBoolean
 
           class CallReceiver : BroadcastReceiver() {
               companion object {
@@ -540,11 +545,52 @@ jobs:
                   if (number == lastNumber && now - lastTime < 15000) return
                   lastNumber = number
                   lastTime = now
+
                   val name = Speaker.lookupName(context, number)
                   val text = if (name != null) "$name بيتصل" else "رقم غير معروف بيتصل"
                   val pending = goAsync()
-                  Speaker.speak(context, text)
-                  Speaker.speak(context, text) { pending.finish() }
+                  val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                  val oldRingVolume = audio.getStreamVolume(AudioManager.STREAM_RING)
+                  var mutedByUs = false
+
+                  // اكتم نغمة الرنين فقط، مع حفظ مستواها لإعادته بعد النطق.
+                  try {
+                      if (oldRingVolume > 0 && !audio.isVolumeFixed()) {
+                          audio.setStreamVolume(AudioManager.STREAM_RING, 0, 0)
+                          mutedByUs = audio.getStreamVolume(AudioManager.STREAM_RING) == 0
+                      }
+                  } catch (_: SecurityException) {
+                  } catch (_: Exception) {
+                  }
+
+                  val handler = Handler(Looper.getMainLooper())
+                  val finished = AtomicBoolean(false)
+                  lateinit var safetyTimeout: Runnable
+
+                  fun finishAnnouncement() {
+                      if (!finished.compareAndSet(false, true)) return
+                      handler.removeCallbacks(safetyTimeout)
+                      if (mutedByUs) {
+                          try {
+                              // لا نغيّر اختيار المستخدم إذا رفع الصوت بنفسه أثناء النطق.
+                              if (audio.getStreamVolume(AudioManager.STREAM_RING) == 0) {
+                                  audio.setStreamVolume(AudioManager.STREAM_RING, oldRingVolume, 0)
+                              }
+                          } catch (_: Exception) {
+                          }
+                      }
+                      pending.finish()
+                  }
+
+                  safetyTimeout = Runnable { finishAnnouncement() }
+                  handler.postDelayed(safetyTimeout, 9000)
+
+                  try {
+                      // استدعاء واحد فقط حتى لا يتكرر اسم المتصل مرتين.
+                      Speaker.speak(context, text) { finishAnnouncement() }
+                  } catch (_: Exception) {
+                      finishAnnouncement()
+                  }
               }
           }
           EOF_4
