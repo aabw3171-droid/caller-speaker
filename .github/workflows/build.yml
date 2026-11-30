@@ -558,7 +558,7 @@ jobs:
 
                   // لوحة البلوتوث
                   if (t.contains("افتح البلوتوث") || t.contains("اعدادات البلوتوث")) {
-                      return if (launch(ctx, Intent(Settings.Panel.ACTION_BLUETOOTH))) "فتحت إعدادات البلوتوث"
+                      return if (launch(ctx, Intent(Settings.ACTION_BLUETOOTH_SETTINGS))) "فتحت إعدادات البلوتوث"
                       else "افتح إعدادات البلوتوث من الهاتف"
                   }
 
