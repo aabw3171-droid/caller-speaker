@@ -191,7 +191,9 @@ jobs:
           import android.content.Context
           import android.content.Intent
           import android.content.pm.PackageManager
+          import android.media.AudioManager
           import android.net.Uri
+          import android.os.BatteryManager
           import android.os.Handler
           import android.os.Looper
           import android.provider.AlarmClock
@@ -524,6 +526,41 @@ jobs:
                       return timeText()
                   if (t.contains("التاريخ") || t.contains("النهارده كام") || t.contains("تاريخ النهارده"))
                       return dateText()
+
+                  // البطارية
+                  if (t.contains("البطاريه") || t.contains("شحن الموبايل") || t.contains("الشحن كام")) {
+                      val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                      val level = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                      return if (level in 0..100) "نسبه شحن البطاريه $level في الميه" else "مش قادر اعرف نسبه البطاريه دلوقتي"
+                  }
+
+                  // مستوى صوت الوسائط
+                  if (t.contains("ارفع الصوت") || t.contains("علي الصوت") || t.contains("زود الصوت")) {
+                      val a = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                      a.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                      return "عليت صوت الوسائط"
+                  }
+                  if (t.contains("وطي الصوت") || t.contains("اخفض الصوت") || t.contains("قلل الصوت")) {
+                      val a = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                      a.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                      return "وطيّت صوت الوسائط"
+                  }
+                  if (t.contains("اكتم الصوت") || t.contains("اسكت الصوت")) {
+                      val a = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                      a.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, AudioManager.FLAG_SHOW_UI)
+                      return "كتمت صوت الوسائط"
+                  }
+                  if (t.contains("افتح الصوت") || t.contains("الغاء كتم الصوت")) {
+                      val a = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                      a.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, AudioManager.FLAG_SHOW_UI)
+                      return "رجعت صوت الوسائط"
+                  }
+
+                  // لوحة البلوتوث
+                  if (t.contains("افتح البلوتوث") || t.contains("اعدادات البلوتوث")) {
+                      return if (launch(ctx, Intent(Settings.Panel.ACTION_BLUETOOTH))) "فتحت إعدادات البلوتوث"
+                      else "افتح إعدادات البلوتوث من الهاتف"
+                  }
 
                   // بحث
                   val q = after(t, listOf("ابحث عن", "ابحث", "دور علي", "دور على", "بحث عن", "قولي عن"))
