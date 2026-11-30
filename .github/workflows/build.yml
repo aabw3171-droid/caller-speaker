@@ -106,6 +106,15 @@ jobs:
                       </intent-filter>
                   </receiver>
                   <service
+                      android:name=".WhatsAppNotificationListener"
+                      android:label="قراءة إشعارات واتساب"
+                      android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.service.notification.NotificationListenerService" />
+                      </intent-filter>
+                  </service>
+                  <service
                       android:name=".TalkTile"
                       android:exported="true"
                       android:label="@string/tile_label"
@@ -451,9 +460,24 @@ jobs:
                   else "مش عارف افتح البحث"
               }
 
+              @Volatile var pendingWhatsAppMessage: String? = null
+
               fun handle(ctx: Context, raw: String): String {
                   val t = clean(raw)
                   if (t.isBlank()) return "ما سمعتش حاجه، جرب تاني"
+
+                  val waitingMessage = pendingWhatsAppMessage
+                  if (waitingMessage != null) {
+                      if (listOf("ايوه", "اه", "نعم", "اقرا", "اقرأ", "اقراها", "اقرأها", "اقرا الرساله", "اقرأ الرساله").any { t == it || t.startsWith("$it ") }) {
+                          pendingWhatsAppMessage = null
+                          return "محتوى الرساله: $waitingMessage"
+                      }
+                      if (listOf("لا", "لأ", "مش دلوقتي", "لا تقرا", "متقراش").any { t == it || t.startsWith("$it ") }) {
+                          pendingWhatsAppMessage = null
+                          return "حاضر، مش هقرأ الرساله"
+                      }
+                      return "قول نعم علشان أقرأ الرساله، أو لا علشان أتجاهلها"
+                  }
 
                   if (t.startsWith("شكرا") || t.contains("متشكر")) return "العفو يا ابو"
 
@@ -595,6 +619,52 @@ jobs:
           }
           EOF_4
           mkdir -p app/src/main/java/com/abo/callerspeaker
+          cat > app/src/main/java/com/abo/callerspeaker/WhatsAppNotificationListener.kt <<'EOF_WA'
+          package com.abo.callerspeaker
+
+          import android.app.Notification
+          import android.service.notification.NotificationListenerService
+          import android.service.notification.StatusBarNotification
+          import android.os.Handler
+          import android.os.Looper
+
+          class WhatsAppNotificationListener : NotificationListenerService() {
+              companion object {
+                  private var lastKey = ""
+                  private var lastAt = 0L
+              }
+
+              override fun onNotificationPosted(sbn: StatusBarNotification) {
+                  if (sbn.packageName != "com.whatsapp" && sbn.packageName != "com.whatsapp.w4b") return
+                  val extras = sbn.notification.extras ?: return
+                  val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
+                  val text = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim()
+                      ?.takeIf { it.isNotBlank() }
+                      ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim().orEmpty()
+                  if (title.isBlank() || text.isBlank()) return
+                  if (text.equals("رسالة جديدة", true) || text.equals("new message", true)) return
+
+                  val key = "$title|$text"
+                  val now = System.currentTimeMillis()
+                  synchronized(Companion) {
+                      if (key == lastKey && now - lastAt < 12000L) return
+                      lastKey = key
+                      lastAt = now
+                  }
+
+                  Assistant.pendingWhatsAppMessage = text
+                  val prompt = "رسالة واتساب من $title. تحب أقرأ الرسالة؟"
+                  Handler(Looper.getMainLooper()).post {
+                      Speaker.speak(applicationContext, prompt) {
+                          if (Voice.wakeOn) {
+                              Voice.listenOnce(applicationContext)
+                          }
+                      }
+                  }
+              }
+          }
+          EOF_WA
+          mkdir -p app/src/main/java/com/abo/callerspeaker
           cat > app/src/main/java/com/abo/callerspeaker/MainActivity.kt <<'EOF_5'
           package com.abo.callerspeaker
 
@@ -727,6 +797,10 @@ jobs:
                   perm = text("", 14f, 0xFFFCA5A5.toInt()); c4.addView(perm)
                   c4.addView(btn("1) إعطاء الصلاحيات") { requestPermissions(perms(), 1) })
                   c4.addView(btn("2) تفعيل نطق المتصل") { askScreeningRole() })
+                  c4.addView(btn("تفعيل قراءة رسائل واتساب") {
+                      try { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                      catch (e: Exception) { status.text = "افتح إعدادات الإشعارات الخاصة بالتطبيقات وفعّل المساعد" }
+                  })
                   c4.addView(btn("3) السماح بالظهور فوق التطبيقات") {
                       open(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
                   })
