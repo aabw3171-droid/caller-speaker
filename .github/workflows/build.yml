@@ -32,8 +32,8 @@ jobs:
                   applicationId "com.abo.callerspeaker"
                   minSdk 26
                   targetSdk 34
-                  versionCode 8
-                  versionName "7.1"
+                  versionCode 9
+                  versionName "7.2"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -848,7 +848,7 @@ jobs:
                       val key = aiKeyInput.text?.toString()?.trim().orEmpty()
                       if (key.isBlank()) {
                           aiStatus.text = "اكتب مفتاح Gemini أولاً"
-                          android.widget.Toast.makeText(this, "اكتب مفتاح OpenAI أولاً", android.widget.Toast.LENGTH_LONG).show()
+                          android.widget.Toast.makeText(this, "اكتب مفتاح Gemini أولاً", android.widget.Toast.LENGTH_LONG).show()
                       } else {
                           AiClient.setKey(this, key)
                           aiStatus.text = "تم حفظ المفتاح على الجهاز ✓"
@@ -860,7 +860,7 @@ jobs:
                       if (key.isNotBlank()) AiClient.setKey(this, key)
                       if (AiClient.getKey(this).isBlank()) {
                           aiStatus.text = "احفظ مفتاح Gemini الأول"
-                          android.widget.Toast.makeText(this, "احفظ مفتاح OpenAI الأول", android.widget.Toast.LENGTH_LONG).show()
+                          android.widget.Toast.makeText(this, "احفظ مفتاح Gemini الأول", android.widget.Toast.LENGTH_LONG).show()
                       } else {
                           aiStatus.text = "بجرب الاتصال..."
                           AiClient.ask(this, "رد بجملة قصيرة باللهجة المصرية وقل إن الاتصال نجح") { answer, error ->
@@ -1399,7 +1399,7 @@ jobs:
                       return
                   }
                   if (AiClient.getKey(ctx).isBlank()) {
-                      finishReply(ctx, text, "السؤال ده محتاج الذكاء الاصطناعي. افتح صفحة الذكاء الاصطناعي واحفظ مفتاح OpenAI.")
+                      finishReply(ctx, text, "السؤال ده محتاج الذكاء الاصطناعي. افتح صفحة الذكاء الاصطناعي واحفظ مفتاح Gemini.")
                       return
                   }
                   AiClient.ask(ctx, text) { answer, error ->
@@ -1625,10 +1625,15 @@ jobs:
                           val parts = JSONArray().put(JSONObject().put("text", prompt))
                           val contents = JSONArray().put(JSONObject().put("role", "user").put("parts", parts))
                           val system = JSONObject().put("parts", JSONArray().put(JSONObject().put("text",
-                              "أنت مساعد صوتي ذكي. أجب بالعربية باللهجة المصرية البسيطة، بوضوح واختصار. إذا لم تعرف فقل ذلك.")))
-                          val config = JSONObject().put("temperature", 0.7).put("maxOutputTokens", 500)
+                              "أنت مساعد صوتي ذكي. أجب بالعربية باللهجة المصرية البسيطة، بوضوح واختصار. للأسئلة عن النتائج الحالية والمباريات والأخبار والأسعار والطقس والمعلومات الحديثة استخدم بحث Google المدمج أولاً واعتمد على المصادر الحديثة. لا تخترع نتيجة أو تاريخاً؛ إذا لم تجد معلومة موثوقة فقل ذلك.")))
+                          val normalizedPrompt = Assistant.normalize(prompt)
+                          val needsSearch = listOf("مباراه", "ماتش", "نتيجه", "نتائج", "الدوري", "الاهلي", "الزمالك",
+                              "مباشر", "الان", "النهارده", "اليوم", "اخر", "احدث", "اخبار", "سعر", "اسعار",
+                              "طقس", "حاله الجو", "امبارح", "امس", "بكره", "غدا").any { normalizedPrompt.contains(it) }
+                          val config = JSONObject().put("temperature", 0.4).put("maxOutputTokens", 700)
                           val body = JSONObject().put("systemInstruction", system)
                               .put("contents", contents).put("generationConfig", config)
+                          if (needsSearch) body.put("tools", JSONArray().put(JSONObject().put("googleSearch", JSONObject())))
                           connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                           val code = connection.responseCode
                           val stream = if (code in 200..299) connection.inputStream else connection.errorStream
@@ -1638,13 +1643,34 @@ jobs:
                               val detail = message?.takeIf { it.isNotBlank() } ?: "HTTP " + code
                               throw IllegalStateException("HTTP " + code + ": " + detail)
                           }
-                          val answer = JSONObject(response).getJSONArray("candidates").getJSONObject(0)
-                              .getJSONObject("content").getJSONArray("parts").let { a ->
-                                  (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("text") }
-                                      .filter { it.isNotBlank() }.joinToString(" ").trim()
-                              }
+                          val candidate = JSONObject(response).getJSONArray("candidates").getJSONObject(0)
+                          val answer = candidate.getJSONObject("content").getJSONArray("parts").let { a ->
+                              (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("text") }
+                                  .filter { it.isNotBlank() }.joinToString(" ").trim()
+                          }
                           if (answer.isBlank()) throw IllegalStateException("الرد فارغ")
-                          main.post { done(answer, null) }
+                          val grounding = candidate.optJSONObject("groundingMetadata")
+                          val sourceLines = mutableListOf<String>()
+                          val chunks = grounding?.optJSONArray("groundingChunks")
+                          if (chunks != null) for (i in 0 until chunks.length()) {
+                              val web = chunks.optJSONObject(i)?.optJSONObject("web") ?: continue
+                              val title = web.optString("title").takeIf { it.isNotBlank() } ?: "مصدر"
+                              val uri = web.optString("uri")
+                              if (uri.startsWith("https://") && sourceLines.none { it.contains(uri) })
+                                  sourceLines.add("$title: $uri")
+                          }
+                          val queries = grounding?.optJSONArray("webSearchQueries")
+                          val suggestions = mutableListOf<String>()
+                          if (queries != null) for (i in 0 until queries.length()) {
+                              val q = queries.optString(i).trim()
+                              if (q.isNotBlank()) suggestions.add(q)
+                          }
+                          val finalAnswer = buildString {
+                              append(answer)
+                              if (sourceLines.isNotEmpty()) append("\n\nالمصادر:\n").append(sourceLines.take(4).joinToString("\n"))
+                              if (suggestions.isNotEmpty()) append("\n\nعبارات البحث: ").append(suggestions.take(3).joinToString(" | "))
+                          }
+                          main.post { done(finalAnswer, null) }
                       } catch (e: Exception) {
                           val raw = e.message ?: "خطأ غير معروف"
                           val msg = when {
@@ -1674,18 +1700,18 @@ jobs:
       - name: Build
         run: gradle assembleDebug --no-daemon
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Assistant-v7.1.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk Assistant-v7.2.apk
       - name: Verify APK
-        run: test -s Assistant-v7.1.apk && ls -lh Assistant-v7.1.apk
+        run: test -s Assistant-v7.2.apk && ls -lh Assistant-v7.2.apk
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Assistant-v7.1
-          path: Assistant-v7.1.apk
+          name: Assistant-v7.2
+          path: Assistant-v7.2.apk
           if-no-files-found: error
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: assistant-v7.1-${{ github.run_number }}
-          name: Assistant v7.1 build ${{ github.run_number }}
-          files: Assistant-v7.1.apk
+          tag_name: assistant-v7.2-${{ github.run_number }}
+          name: Assistant v7.2 build ${{ github.run_number }}
+          files: Assistant-v7.2.apk
