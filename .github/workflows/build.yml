@@ -32,8 +32,8 @@ jobs:
                   applicationId "com.abo.callerspeaker"
                   minSdk 26
                   targetSdk 34
-                  versionCode 6
-                  versionName "6.0"
+                  versionCode 7
+                  versionName "7.0"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -46,6 +46,7 @@ jobs:
           cat > app/src/main/AndroidManifest.xml <<'EOF_1'
           <?xml version="1.0" encoding="utf-8"?>
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.READ_PHONE_STATE" />
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
               <uses-permission android:name="android.permission.READ_CALL_LOG" />
@@ -572,7 +573,7 @@ jobs:
                       else "افتح الاعدادات واختار الواي فاي"
                   }
 
-                  return "مش فاهم قصدك. جرب: اتصل باحمد، افتح واتساب، نبهني بعد نص ساعه، الساعه كام"
+                  return null
               }
           }
           EOF_3
@@ -719,6 +720,7 @@ jobs:
           import android.view.Gravity
           import android.view.View
           import android.widget.Button
+          import android.widget.EditText
           import android.widget.LinearLayout
           import android.widget.ScrollView
           import android.widget.SeekBar
@@ -734,6 +736,7 @@ jobs:
               private lateinit var perm: TextView
               private lateinit var historyBox: LinearLayout
               private lateinit var wakeSwitch: Switch
+              private lateinit var aiKeyInput: EditText
               private var pendingListen = false
 
               private fun perms(): Array<String> {
@@ -828,6 +831,36 @@ jobs:
                   })
                   c3.addView(btn("تجربة الصوت") { Speaker.speak(this, "أهلا يا أبو، أنا المساعد بتاعك") })
                   root.addView(c3)
+
+                  val aiCard = card()
+                  aiCard.addView(text("الذكاء الاصطناعي", 18f))
+                  aiCard.addView(text("أدخل مفتاح OpenAI. يُحفظ داخل بيانات التطبيق على الهاتف.", 13f, 0xFF9CA3AF.toInt()))
+                  aiKeyInput = EditText(this).apply {
+                      hint = "مفتاح API"
+                      inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                      setSingleLine(true)
+                      setText(AiClient.getKey(this@MainActivity))
+                  }
+                  aiCard.addView(aiKeyInput)
+                  aiCard.addView(btn("حفظ المفتاح") {
+                      val key = aiKeyInput.text?.toString()?.trim().orEmpty()
+                      if (key.isBlank()) status.text = "اكتب المفتاح الأول" else {
+                          AiClient.setKey(this, key)
+                          status.text = "تم حفظ المفتاح على الجهاز"
+                      }
+                  })
+                  aiCard.addView(btn("تجربة الرد") {
+                      val key = aiKeyInput.text?.toString()?.trim().orEmpty()
+                      if (key.isNotBlank()) AiClient.setKey(this, key)
+                      if (AiClient.getKey(this).isBlank()) status.text = "احفظ مفتاح OpenAI الأول" else {
+                          status.text = "بجرب الاتصال..."
+                          AiClient.ask(this, "رد بجملة قصيرة باللهجة المصرية وقل إن الاتصال نجح") { answer, error ->
+                              status.text = if (error == null) "نجح الاتصال: " + answer else "خطأ: " + error
+                              if (error == null) Speaker.speak(this, answer)
+                          }
+                      }
+                  })
+                  root.addView(aiCard)
 
                   val c4 = card()
                   c4.addView(text("الصلاحيات والتشغيل في الخلفية", 16f))
@@ -1351,12 +1384,28 @@ jobs:
               private fun process(ctx: Context, text: String) {
                   set(THINK)
                   said = text
-                  reply = try { Assistant.handle(ctx, text) } catch (e: Exception) { "حصلت مشكله، جرب تاني" }
-                  Prefs.addHistory(ctx, said, reply)
+                  val local = try { Assistant.handle(ctx, text) } catch (e: Exception) { "حصلت مشكله، جرب تاني" }
+                  if (local != null) {
+                      finishReply(ctx, text, local)
+                      return
+                  }
+                  if (AiClient.getKey(ctx).isBlank()) {
+                      finishReply(ctx, text, "السؤال ده محتاج الذكاء الاصطناعي. افتح صفحة الذكاء الاصطناعي واحفظ مفتاح OpenAI.")
+                      return
+                  }
+                  AiClient.ask(ctx, text) { answer, error ->
+                      finishReply(ctx, text, if (error == null) answer else "مش قادر أوصل للذكاء الاصطناعي: " + error)
+                  }
+              }
+
+              private fun finishReply(ctx: Context, question: String, answer: String) {
+                  said = question
+                  reply = answer
+                  Prefs.addHistory(ctx, question, answer)
                   set(SPEAK)
                   val p = ++procId
-                  h.postDelayed({ if (p == procId && busy) { procId++; backToIdle(ctx) } }, 15000)
-                  Speaker.speak(ctx, reply) { if (p == procId) { procId++; backToIdle(ctx) } }
+                  h.postDelayed({ if (p == procId && busy) { procId++; backToIdle(ctx) } }, 30000)
+                  Speaker.speak(ctx, answer) { if (p == procId) { procId++; backToIdle(ctx) } }
               }
           }
           EOF_11
@@ -1526,6 +1575,76 @@ jobs:
               id 'org.jetbrains.kotlin.android' version '1.9.23' apply false
           }
           EOF_19
+          cat > app/src/main/java/com/abo/callerspeaker/AiClient.kt <<'EOF_AI'
+          package com.abo.callerspeaker
+
+          import android.content.Context
+          import android.os.Handler
+          import android.os.Looper
+          import org.json.JSONArray
+          import org.json.JSONObject
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import kotlin.concurrent.thread
+
+          object AiClient {
+              private const val PREFS = "assistant_ai"
+              private const val KEY = "openai_api_key"
+              private val main = Handler(Looper.getMainLooper())
+
+              fun getKey(ctx: Context): String =
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, "") ?: ""
+
+              fun setKey(ctx: Context, value: String) {
+                  ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, value.trim()).apply()
+              }
+
+              fun ask(ctx: Context, prompt: String, done: (String, String?) -> Unit) {
+                  val apiKey = getKey(ctx)
+                  if (apiKey.isBlank()) { done("", "مفتاح API غير محفوظ"); return }
+                  thread(name = "assistant-ai") {
+                      var connection: HttpURLConnection? = null
+                      try {
+                          connection = (URL("https://api.openai.com/v1/chat/completions").openConnection() as HttpURLConnection).apply {
+                              requestMethod = "POST"
+                              connectTimeout = 20000
+                              readTimeout = 35000
+                              doOutput = true
+                              setRequestProperty("Authorization", "Bearer " + apiKey)
+                              setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                          }
+                          val messages = JSONArray()
+                              .put(JSONObject().put("role", "system").put("content",
+                                  "أنت مساعد صوتي ذكي. أجب بالعربية باللهجة المصرية البسيطة، بوضوح واختصار. إذا لم تعرف فقل ذلك."))
+                              .put(JSONObject().put("role", "user").put("content", prompt))
+                          val body = JSONObject().put("model", "gpt-4o-mini")
+                              .put("messages", messages).put("temperature", 0.7).put("max_tokens", 500)
+                          connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                          val code = connection.responseCode
+                          val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+                          val response = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                          if (code !in 200..299) {
+                              val message = try { JSONObject(response).optJSONObject("error")?.optString("message") } catch (_: Exception) { null }
+                              throw IllegalStateException(message?.takeIf { it.isNotBlank() } ?: "HTTP " + code)
+                          }
+                          val answer = JSONObject(response).getJSONArray("choices").getJSONObject(0)
+                              .getJSONObject("message").optString("content").trim()
+                          if (answer.isBlank()) throw IllegalStateException("الرد فارغ")
+                          main.post { done(answer, null) }
+                      } catch (e: Exception) {
+                          val raw = e.message ?: "خطأ غير معروف"
+                          val msg = when {
+                              raw.contains("401") -> "المفتاح غير صحيح"
+                              raw.contains("429") -> "الحصة أو الرصيد غير كافٍ أو تجاوزت حد الطلبات"
+                              raw.contains("Unable to resolve") -> "تحقق من اتصال الإنترنت"
+                              else -> raw
+                          }
+                          main.post { done("", msg) }
+                      } finally { connection?.disconnect() }
+                  }
+              }
+          }
+          EOF_AI
           cat > gradle.properties <<'EOF_20'
           org.gradle.jvmargs=-Xmx2g
           android.useAndroidX=false
@@ -1539,10 +1658,10 @@ jobs:
       - name: Build
         run: gradle assembleDebug --no-daemon
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk CallerSpeaker.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk Assistant-v7.0.apk
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: build-${{ github.run_number }}
-          name: CallerSpeaker build ${{ github.run_number }}
-          files: CallerSpeaker.apk
+          tag_name: assistant-v7.0-${{ github.run_number }}
+          name: Assistant v7.0 build ${{ github.run_number }}
+          files: Assistant-v7.0.apk
