@@ -835,25 +835,36 @@ jobs:
                   aiCard.addView(text("أدخل مفتاح OpenAI. يُحفظ داخل بيانات التطبيق على الهاتف.", 13f, 0xFF9CA3AF.toInt()))
                   aiKeyInput = EditText(this).apply {
                       hint = "مفتاح API"
+                      setHintTextColor(0xFF9CA3AF.toInt())
+                      setTextColor(Color.WHITE)
                       inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
                       setSingleLine(true)
                       setText(AiClient.getKey(this@MainActivity))
                   }
                   aiCard.addView(aiKeyInput)
+                  val aiStatus = text("لم يتم اختبار الاتصال بعد", 13f, 0xFF9CA3AF.toInt())
+                  aiCard.addView(aiStatus)
                   aiCard.addView(btn("حفظ المفتاح") {
                       val key = aiKeyInput.text?.toString()?.trim().orEmpty()
-                      if (key.isBlank()) status.text = "اكتب المفتاح الأول" else {
+                      if (key.isBlank()) {
+                          aiStatus.text = "اكتب مفتاح OpenAI أولاً"
+                          android.widget.Toast.makeText(this, "اكتب مفتاح OpenAI أولاً", android.widget.Toast.LENGTH_LONG).show()
+                      } else {
                           AiClient.setKey(this, key)
-                          status.text = "تم حفظ المفتاح على الجهاز"
+                          aiStatus.text = "تم حفظ المفتاح على الجهاز ✓"
+                          android.widget.Toast.makeText(this, "تم حفظ مفتاح OpenAI بنجاح", android.widget.Toast.LENGTH_LONG).show()
                       }
                   })
                   aiCard.addView(btn("تجربة الرد") {
                       val key = aiKeyInput.text?.toString()?.trim().orEmpty()
                       if (key.isNotBlank()) AiClient.setKey(this, key)
-                      if (AiClient.getKey(this).isBlank()) status.text = "احفظ مفتاح OpenAI الأول" else {
-                          status.text = "بجرب الاتصال..."
+                      if (AiClient.getKey(this).isBlank()) {
+                          aiStatus.text = "احفظ مفتاح OpenAI الأول"
+                          android.widget.Toast.makeText(this, "احفظ مفتاح OpenAI الأول", android.widget.Toast.LENGTH_LONG).show()
+                      } else {
+                          aiStatus.text = "بجرب الاتصال..."
                           AiClient.ask(this, "رد بجملة قصيرة باللهجة المصرية وقل إن الاتصال نجح") { answer, error ->
-                              status.text = if (error == null) "نجح الاتصال: " + answer else "خطأ: " + error
+                              aiStatus.text = if (error == null) "نجح الاتصال: " + answer else "خطأ: " + error
                               if (error == null) Speaker.speak(this, answer)
                           }
                       }
