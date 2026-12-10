@@ -49,11 +49,9 @@ jobs:
               <uses-permission android:name="android.permission.INTERNET" />
               <uses-permission android:name="android.permission.READ_PHONE_STATE" />
               <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
-              <uses-permission android:name="android.permission.READ_CALL_LOG" />
               <uses-permission android:name="android.permission.READ_CONTACTS" />
               <uses-permission android:name="android.permission.RECORD_AUDIO" />
               <uses-permission android:name="android.permission.CALL_PHONE" />
-              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
               <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
               <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -741,7 +739,7 @@ jobs:
 
               private fun perms(): Array<String> {
                   val l = arrayListOf(
-                      Manifest.permission.READ_PHONE_STATE, Manifest.permission.READ_CALL_LOG,
+                      Manifest.permission.READ_PHONE_STATE,
                       Manifest.permission.READ_CONTACTS, Manifest.permission.RECORD_AUDIO,
                       Manifest.permission.CALL_PHONE)
                   if (Build.VERSION.SDK_INT >= 33) l.add(Manifest.permission.POST_NOTIFICATIONS)
