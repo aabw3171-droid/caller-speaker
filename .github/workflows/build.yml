@@ -32,8 +32,8 @@ jobs:
                   applicationId "com.abo.callerspeaker"
                   minSdk 26
                   targetSdk 34
-                  versionCode 9
-                  versionName "7.2"
+                  versionCode 10
+                  versionName "8.0"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -773,7 +773,9 @@ jobs:
                       setPadding(dp(18), dp(36), dp(18), dp(24))
                       layoutDirection = View.LAYOUT_DIRECTION_RTL
                   }
-                  root.addView(text("المساعد", 28f).apply { gravity = Gravity.CENTER })
+                  root.addView(text("المساعد الذكي", 28f).apply { gravity = Gravity.CENTER; setTextColor(0xFF93C5FD.toInt()) })
+                  root.addView(text("مكالمات • واتساب • أوامر صوتية • Gemini", 13f, 0xFF9CA3AF.toInt())
+                      .apply { gravity = Gravity.CENTER; setPadding(0, dp(5), 0, dp(12)) })
 
                   orb = OrbView(this)
                   orb.setOnClickListener { start() }
@@ -781,7 +783,15 @@ jobs:
                   status = text("", 18f).apply { gravity = Gravity.CENTER }
                   root.addView(status)
                   root.addView(text("اضغط على الدايرة وقول الأمر، أو قول: يا مساعد", 13f, 0xFF9CA3AF.toInt())
-                      .apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, 0) })
+                      .apply { gravity = Gravity.CENTER; setPadding(0, dp(6), 0, dp(10)) })
+
+                  val quick = card()
+                  quick.addView(text("اختصارات سريعة", 17f).apply { setTextColor(0xFF93C5FD.toInt()) })
+                  quick.addView(btn("فتح واتساب") { Speaker.speak(this, Assistant.handle(this, "افتح واتساب")) })
+                  quick.addView(btn("إعدادات البلوتوث") { Speaker.speak(this, Assistant.handle(this, "افتح البلوتوث")) })
+                  quick.addView(btn("حالة البطارية") { Speaker.speak(this, Assistant.handle(this, "نسبة البطارية كام")) })
+                  quick.addView(btn("الطقس والأخبار") { Speaker.speak(this, Assistant.handle(this, "ابحث عن الطقس اليوم")) })
+                  root.addView(quick)
 
                   val c1 = card()
                   c1.addView(text("انت قلت", 12f, 0xFF9CA3AF.toInt()))
@@ -1700,18 +1710,18 @@ jobs:
       - name: Build
         run: gradle assembleDebug --no-daemon
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Assistant-v7.2.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk Assistant-v8.0.apk
       - name: Verify APK
-        run: test -s Assistant-v7.2.apk && ls -lh Assistant-v7.2.apk
+        run: test -s Assistant-v8.0.apk && ls -lh Assistant-v8.0.apk
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Assistant-v7.2
-          path: Assistant-v7.2.apk
+          name: Assistant-v8.0
+          path: Assistant-v8.0.apk
           if-no-files-found: error
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: assistant-v7.2-${{ github.run_number }}
-          name: Assistant v7.2 build ${{ github.run_number }}
-          files: Assistant-v7.2.apk
+          tag_name: assistant-v8.0-${{ github.run_number }}
+          name: Assistant v8.0 build ${{ github.run_number }}
+          files: Assistant-v8.0.apk
