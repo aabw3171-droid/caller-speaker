@@ -465,7 +465,7 @@ jobs:
 
               @Volatile var pendingWhatsAppMessage: String? = null
 
-              fun handle(ctx: Context, raw: String): String {
+              fun handle(ctx: Context, raw: String): String? {
                   val t = clean(raw)
                   if (t.isBlank()) return "ما سمعتش حاجه، جرب تاني"
 
