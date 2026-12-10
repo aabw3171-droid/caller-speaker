@@ -32,8 +32,8 @@ jobs:
                   applicationId "com.abo.callerspeaker"
                   minSdk 26
                   targetSdk 34
-                  versionCode 7
-                  versionName "7.0"
+                  versionCode 8
+                  versionName "7.1"
               }
               compileOptions {
                   sourceCompatibility JavaVersion.VERSION_17
@@ -831,10 +831,10 @@ jobs:
                   root.addView(c3)
 
                   val aiCard = card()
-                  aiCard.addView(text("الذكاء الاصطناعي", 18f))
-                  aiCard.addView(text("أدخل مفتاح OpenAI. يُحفظ داخل بيانات التطبيق على الهاتف.", 13f, 0xFF9CA3AF.toInt()))
+                  aiCard.addView(text("الذكاء الاصطناعي Gemini", 18f))
+                  aiCard.addView(text("أدخل مفتاح Google Gemini API. يُحفظ داخل بيانات التطبيق على الهاتف.", 13f, 0xFF9CA3AF.toInt()))
                   aiKeyInput = EditText(this).apply {
-                      hint = "مفتاح API"
+                      hint = "مفتاح Gemini API"
                       setHintTextColor(0xFF9CA3AF.toInt())
                       setTextColor(Color.WHITE)
                       inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -847,19 +847,19 @@ jobs:
                   aiCard.addView(btn("حفظ المفتاح") {
                       val key = aiKeyInput.text?.toString()?.trim().orEmpty()
                       if (key.isBlank()) {
-                          aiStatus.text = "اكتب مفتاح OpenAI أولاً"
+                          aiStatus.text = "اكتب مفتاح Gemini أولاً"
                           android.widget.Toast.makeText(this, "اكتب مفتاح OpenAI أولاً", android.widget.Toast.LENGTH_LONG).show()
                       } else {
                           AiClient.setKey(this, key)
                           aiStatus.text = "تم حفظ المفتاح على الجهاز ✓"
-                          android.widget.Toast.makeText(this, "تم حفظ مفتاح OpenAI بنجاح", android.widget.Toast.LENGTH_LONG).show()
+                          android.widget.Toast.makeText(this, "تم حفظ مفتاح Gemini بنجاح", android.widget.Toast.LENGTH_LONG).show()
                       }
                   })
                   aiCard.addView(btn("تجربة الرد") {
                       val key = aiKeyInput.text?.toString()?.trim().orEmpty()
                       if (key.isNotBlank()) AiClient.setKey(this, key)
                       if (AiClient.getKey(this).isBlank()) {
-                          aiStatus.text = "احفظ مفتاح OpenAI الأول"
+                          aiStatus.text = "احفظ مفتاح Gemini الأول"
                           android.widget.Toast.makeText(this, "احفظ مفتاح OpenAI الأول", android.widget.Toast.LENGTH_LONG).show()
                       } else {
                           aiStatus.text = "بجرب الاتصال..."
@@ -1598,7 +1598,7 @@ jobs:
 
           object AiClient {
               private const val PREFS = "assistant_ai"
-              private const val KEY = "openai_api_key"
+              private const val KEY = "gemini_api_key"
               private val main = Handler(Looper.getMainLooper())
 
               fun getKey(ctx: Context): String =
@@ -1610,41 +1610,48 @@ jobs:
 
               fun ask(ctx: Context, prompt: String, done: (String, String?) -> Unit) {
                   val apiKey = getKey(ctx)
-                  if (apiKey.isBlank()) { done("", "مفتاح API غير محفوظ"); return }
-                  thread(name = "assistant-ai") {
+                  if (apiKey.isBlank()) { done("", "مفتاح Gemini غير محفوظ"); return }
+                  thread(name = "assistant-gemini") {
                       var connection: HttpURLConnection? = null
                       try {
-                          connection = (URL("https://api.openai.com/v1/chat/completions").openConnection() as HttpURLConnection).apply {
+                          connection = (URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent").openConnection() as HttpURLConnection).apply {
                               requestMethod = "POST"
                               connectTimeout = 20000
-                              readTimeout = 35000
+                              readTimeout = 45000
                               doOutput = true
-                              setRequestProperty("Authorization", "Bearer " + apiKey)
+                              setRequestProperty("x-goog-api-key", apiKey)
                               setRequestProperty("Content-Type", "application/json; charset=utf-8")
                           }
-                          val messages = JSONArray()
-                              .put(JSONObject().put("role", "system").put("content",
-                                  "أنت مساعد صوتي ذكي. أجب بالعربية باللهجة المصرية البسيطة، بوضوح واختصار. إذا لم تعرف فقل ذلك."))
-                              .put(JSONObject().put("role", "user").put("content", prompt))
-                          val body = JSONObject().put("model", "gpt-4o-mini")
-                              .put("messages", messages).put("temperature", 0.7).put("max_tokens", 500)
+                          val parts = JSONArray().put(JSONObject().put("text", prompt))
+                          val contents = JSONArray().put(JSONObject().put("role", "user").put("parts", parts))
+                          val system = JSONObject().put("parts", JSONArray().put(JSONObject().put("text",
+                              "أنت مساعد صوتي ذكي. أجب بالعربية باللهجة المصرية البسيطة، بوضوح واختصار. إذا لم تعرف فقل ذلك.")))
+                          val config = JSONObject().put("temperature", 0.7).put("maxOutputTokens", 500)
+                          val body = JSONObject().put("systemInstruction", system)
+                              .put("contents", contents).put("generationConfig", config)
                           connection.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
                           val code = connection.responseCode
                           val stream = if (code in 200..299) connection.inputStream else connection.errorStream
-                          val response = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                          val response = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
                           if (code !in 200..299) {
                               val message = try { JSONObject(response).optJSONObject("error")?.optString("message") } catch (_: Exception) { null }
-                              throw IllegalStateException(message?.takeIf { it.isNotBlank() } ?: "HTTP " + code)
+                              val detail = message?.takeIf { it.isNotBlank() } ?: "HTTP " + code
+                              throw IllegalStateException("HTTP " + code + ": " + detail)
                           }
-                          val answer = JSONObject(response).getJSONArray("choices").getJSONObject(0)
-                              .getJSONObject("message").optString("content").trim()
+                          val answer = JSONObject(response).getJSONArray("candidates").getJSONObject(0)
+                              .getJSONObject("content").getJSONArray("parts").let { a ->
+                                  (0 until a.length()).mapNotNull { a.optJSONObject(it)?.optString("text") }
+                                      .filter { it.isNotBlank() }.joinToString(" ").trim()
+                              }
                           if (answer.isBlank()) throw IllegalStateException("الرد فارغ")
                           main.post { done(answer, null) }
                       } catch (e: Exception) {
                           val raw = e.message ?: "خطأ غير معروف"
                           val msg = when {
-                              raw.contains("401") -> "المفتاح غير صحيح"
-                              raw.contains("429") -> "الحصة أو الرصيد غير كافٍ أو تجاوزت حد الطلبات"
+                              raw.contains("HTTP 400") -> "طلب غير مقبول من Gemini: " + raw
+                              raw.contains("HTTP 401") || raw.contains("HTTP 403") -> "Gemini رفض المفتاح أو المشروع غير مؤهل لاستخدام API المجاني: " + raw
+                              raw.contains("HTTP 429") -> "تم بلوغ حد الاستخدام أو الحصة المجانية في Gemini: " + raw
+                              raw.contains("HTTP 503") -> "خدمة Gemini مشغولة مؤقتًا، حاول لاحقًا"
                               raw.contains("Unable to resolve") -> "تحقق من اتصال الإنترنت"
                               else -> raw
                           }
@@ -1667,10 +1674,10 @@ jobs:
       - name: Build
         run: gradle assembleDebug --no-daemon
       - name: Rename APK
-        run: cp app/build/outputs/apk/debug/app-debug.apk Assistant-v7.0.apk
+        run: cp app/build/outputs/apk/debug/app-debug.apk Assistant-v7.1.apk
       - name: Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: assistant-v7.0-${{ github.run_number }}
-          name: Assistant v7.0 build ${{ github.run_number }}
+          tag_name: assistant-v7.1-${{ github.run_number }}
+          name: Assistant v7.1 build ${{ github.run_number }}
           files: Assistant-v7.0.apk
