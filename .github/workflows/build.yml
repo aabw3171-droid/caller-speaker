@@ -787,10 +787,10 @@ jobs:
 
                   val quick = card()
                   quick.addView(text("اختصارات سريعة", 17f).apply { setTextColor(0xFF93C5FD.toInt()) })
-                  quick.addView(btn("فتح واتساب") { Speaker.speak(this, Assistant.handle(this, "افتح واتساب")) })
-                  quick.addView(btn("إعدادات البلوتوث") { Speaker.speak(this, Assistant.handle(this, "افتح البلوتوث")) })
-                  quick.addView(btn("حالة البطارية") { Speaker.speak(this, Assistant.handle(this, "نسبة البطارية كام")) })
-                  quick.addView(btn("الطقس والأخبار") { Speaker.speak(this, Assistant.handle(this, "ابحث عن الطقس اليوم")) })
+                  quick.addView(btn("فتح واتساب") { Speaker.speak(this, Assistant.handle(this, "افتح واتساب") ?: "مش قادر أفتح واتساب") })
+                  quick.addView(btn("إعدادات البلوتوث") { Speaker.speak(this, Assistant.handle(this, "افتح البلوتوث") ?: "افتح إعدادات البلوتوث من الهاتف") })
+                  quick.addView(btn("حالة البطارية") { Speaker.speak(this, Assistant.handle(this, "نسبة البطارية كام") ?: "مش قادر أقرأ البطارية") })
+                  quick.addView(btn("الطقس والأخبار") { Speaker.speak(this, Assistant.handle(this, "ابحث عن الطقس اليوم") ?: "افتح البحث عن الطقس") })
                   root.addView(quick)
 
                   val c1 = card()
